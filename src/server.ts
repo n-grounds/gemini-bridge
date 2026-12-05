@@ -3,8 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { config } from './config.js';
 import { BridgeError, GeminiBridge } from './gemini.js';
 import { buildPrompt, estimateTokens, type ChatMessage } from './prompt.js';
+import { UsageStore } from './usage.js';
 
 const bridge = new GeminiBridge();
+const usage = new UsageStore(config.usageLog, config.usageMaxRecords);
+await usage.load();
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
 
 function setCors(res: ServerResponse): void {
@@ -47,6 +50,13 @@ function authorized(req: IncomingMessage): boolean {
   return bearer === config.apiKey || apiKeyHeader === config.apiKey;
 }
 
+function numberParam(url: URL, name: string, fallback: number): number {
+  const raw = url.searchParams.get(name);
+  if (!raw) return fallback;
+  const value = Number(raw);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
 function sseWrite(res: ServerResponse, payload: unknown): void {
   if (!res.writableEnded) res.write(`data: ${JSON.stringify(payload)}\n\n`);
 }
@@ -76,8 +86,36 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
   const id = `chatcmpl-${randomUUID().replace(/-/g, '').slice(0, 24)}`;
   const created = Math.floor(Date.now() / 1000);
   const model = typeof body.model === 'string' && body.model ? body.model : config.modelId;
+  const stream = body.stream === true;
 
-  if (body.stream === true) {
+  const enqueuedAt = Date.now();
+  let startedAt = 0;
+  const markStart = (): void => {
+    if (startedAt === 0) startedAt = Date.now();
+  };
+  // One usage record per bridge attempt, success or failure, for /usage/*.
+  const track = (answer: string | undefined, error: unknown): void => {
+    const now = Date.now();
+    const promptTokens = estimateTokens(prompt);
+    const completionTokens = answer ? estimateTokens(answer) : 0;
+    usage.record({
+      id,
+      model,
+      stream,
+      ok: !error,
+      queue_wait_ms: startedAt === 0 ? 0 : startedAt - enqueuedAt,
+      duration_ms: now - (startedAt === 0 ? enqueuedAt : startedAt),
+      prompt_chars: prompt.length,
+      completion_chars: answer?.length ?? 0,
+      prompt_tokens_est: promptTokens,
+      completion_tokens_est: completionTokens,
+      total_tokens_est: promptTokens + completionTokens,
+      error_code: error instanceof BridgeError ? error.code : error ? 'internal_error' : undefined,
+      error_message: error ? String((error as Error).message ?? error).slice(0, 240) : undefined,
+    });
+  };
+
+  if (stream) {
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache, no-transform',
@@ -108,7 +146,8 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
         choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }],
       });
 
-      const answer = await bridge.send(prompt, delta);
+      const answer = await bridge.send(prompt, delta, markStart);
+      track(answer, undefined);
       const tokens = estimateTokens(answer);
 
       sseWrite(res, {
@@ -125,6 +164,7 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
       });
       if (!res.writableEnded) res.write('data: [DONE]\n\n');
     } catch (error) {
+      track(undefined, error);
       if (error instanceof BridgeError) {
         sseWrite(res, { error: { message: error.message, type: 'bridge_error', code: error.code } });
       } else {
@@ -139,7 +179,8 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
   }
 
   try {
-    const answer = await bridge.send(prompt);
+    const answer = await bridge.send(prompt, undefined, markStart);
+    track(answer, undefined);
     const completionTokens = estimateTokens(answer);
     const promptTokens = estimateTokens(prompt);
     json(res, 200, {
@@ -151,6 +192,7 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
       usage: { prompt_tokens: promptTokens, completion_tokens: completionTokens, total_tokens: promptTokens + completionTokens },
     });
   } catch (error) {
+    track(undefined, error);
     if (error instanceof BridgeError) return fail(res, error.status, error.message, error.code, 'bridge_error');
     console.error('[bridge] request failed:', error);
     fail(res, 500, (error as Error).message, 'internal_error', 'server_error');
@@ -192,6 +234,18 @@ const server = createServer(async (req, res) => {
       });
     }
 
+    if (route === 'GET /usage/summary') {
+      return json(res, 200, usage.summary(numberParam(url, 'days', 7)));
+    }
+
+    if (route === 'GET /usage/daily') {
+      return json(res, 200, usage.daily(numberParam(url, 'days', 30)));
+    }
+
+    if (route === 'GET /usage/requests') {
+      return json(res, 200, { object: 'list', data: usage.recent(numberParam(url, 'limit', 50)) });
+    }
+
     if (route === 'POST /v1/chat/completions') {
       return await handleChatCompletions(req, res);
     }
@@ -199,7 +253,14 @@ const server = createServer(async (req, res) => {
     if (route === 'GET /') {
       return json(res, 200, {
         name: 'gemini-openai-bridge',
-        endpoints: ['GET /health', 'GET /v1/models', 'POST /v1/chat/completions'],
+        endpoints: [
+          'GET /health',
+          'GET /v1/models',
+          'POST /v1/chat/completions',
+          'GET /usage/summary?days=7',
+          'GET /usage/daily?days=30',
+          'GET /usage/requests?limit=50',
+        ],
       });
     }
 

@@ -34,6 +34,10 @@ export const config = {
   headless: flag(process.env.HEADLESS, true),
   chromeChannel: process.env.CHROME_CHANNEL?.trim() || undefined,
   locale: process.env.LOCALE?.trim() || 'en-US',
+  usageLog: process.env.USAGE_LOG?.trim()
+    ? path.resolve(root, process.env.USAGE_LOG.trim())
+    : path.join(root, 'data', 'usage.jsonl'),
+  usageMaxRecords: num(process.env.USAGE_MAX_RECORDS, 10_000),
   requestTimeoutMs: num(process.env.REQUEST_TIMEOUT_MS, 180_000),
   navigationTimeoutMs: num(process.env.NAVIGATION_TIMEOUT_MS, 30_000),
   responseSettleMs: num(process.env.RESPONSE_SETTLE_MS, 1_500),
