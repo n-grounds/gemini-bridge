@@ -59,7 +59,31 @@ print(client.chat.completions.create(
 ).choices[0].message.content)
 ```
 
-Endpoints: `POST /v1/chat/completions`, `GET /v1/models`, `GET /health`.
+Endpoints: `POST /v1/chat/completions`, `GET /v1/models`, `GET /health`, plus the
+usage API below.
+
+## Monitoring usage
+
+Every request the bridge handles is recorded — timestamp, model, latency, queue
+wait, characters, estimated tokens, success or error code — into an append-only
+JSONL file with an in-memory window capped by `USAGE_MAX_RECORDS`. The data is
+served on its own paths, outside `/v1`, so OpenAI clients never see them:
+
+```bash
+curl -s 'http://127.0.0.1:8787/usage/summary?days=7'    # totals, success rate, latency, top errors
+curl -s 'http://127.0.0.1:8787/usage/daily?days=30'    # one bucket per UTC day, zero-filled
+curl -s 'http://127.0.0.1:8787/usage/requests?limit=50' # most recent records, newest first
+```
+
+`API_KEY` covers these routes too when auth is enabled. These are bridge-side
+numbers, not Google's: Gemini's web app exposes no usage or quota API, so
+`*_tokens_est` is characters / 4 and the counts describe what this server sent,
+not what any Google dashboard would show. Failures are recorded as well, which
+is how you tell `rate_limited` (Gemini declining you) apart from `timeout` or
+`not_signed_in`.
+
+The log lives at `data/usage.jsonl` (`USAGE_LOG` overrides the path) and
+survives restarts.
 
 ## How it maps onto the web app
 

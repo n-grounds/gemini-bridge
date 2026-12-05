@@ -150,11 +150,11 @@ export class GeminiBridge {
     return Boolean(this.#context);
   }
 
-  send(prompt: string, onDelta?: (delta: string) => void): Promise<string> {
+  send(prompt: string, onDelta?: (delta: string) => void, onStart?: () => void): Promise<string> {
     this.#pending += 1;
     const run = this.#queue.then(
-      () => this.#run(prompt, onDelta),
-      () => this.#run(prompt, onDelta),
+      () => this.#run(prompt, onDelta, onStart),
+      () => this.#run(prompt, onDelta, onStart),
     );
     this.#queue = run.then(
       () => undefined,
@@ -206,7 +206,8 @@ export class GeminiBridge {
     return this.#page;
   }
 
-  async #run(prompt: string, onDelta?: (delta: string) => void): Promise<string> {
+  async #run(prompt: string, onDelta?: (delta: string) => void, onStart?: () => void): Promise<string> {
+    onStart?.();
     const page = await this.#getPage();
     const deadline = Date.now() + config.requestTimeoutMs;
     const remaining = () => Math.max(1_000, deadline - Date.now());
