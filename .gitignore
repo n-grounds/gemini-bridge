@@ -3,4 +3,5 @@ dist/
 .env
 .gemini-profile/
 data/
+.git-push-map
 *.log
