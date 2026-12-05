@@ -1,0 +1,42 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import process from 'node:process';
+
+const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
+
+// Load .env when present (Node >= 20.12). Missing file is fine.
+try {
+  process.loadEnvFile?.(path.join(root, '.env'));
+} catch {
+  /* no .env */
+}
+
+function num(value: string | undefined, fallback: number): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function flag(value: string | undefined, fallback: boolean): boolean {
+  if (value === undefined || value.trim() === '') return fallback;
+  return !/^(0|false|no|off)$/i.test(value.trim());
+}
+
+export const config = {
+  root,
+  host: process.env.HOST?.trim() || '127.0.0.1',
+  port: num(process.env.PORT, 8787),
+  apiKey: process.env.API_KEY?.trim() || undefined,
+  modelId: process.env.MODEL_ID?.trim() || 'gemini-web',
+  geminiUrl: process.env.GEMINI_URL?.trim() || 'https://gemini.google.com/app',
+  profileDir: process.env.PROFILE_DIR?.trim()
+    ? path.resolve(root, process.env.PROFILE_DIR.trim())
+    : path.join(root, '.gemini-profile'),
+  headless: flag(process.env.HEADLESS, true),
+  chromeChannel: process.env.CHROME_CHANNEL?.trim() || undefined,
+  locale: process.env.LOCALE?.trim() || 'en-US',
+  requestTimeoutMs: num(process.env.REQUEST_TIMEOUT_MS, 180_000),
+  navigationTimeoutMs: num(process.env.NAVIGATION_TIMEOUT_MS, 30_000),
+  responseSettleMs: num(process.env.RESPONSE_SETTLE_MS, 1_500),
+};
+
+export type Config = typeof config;
