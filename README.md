@@ -75,15 +75,31 @@ curl -s 'http://127.0.0.1:8787/usage/daily?days=30'    # one bucket per UTC day,
 curl -s 'http://127.0.0.1:8787/usage/requests?limit=50' # most recent records, newest first
 ```
 
-`API_KEY` covers these routes too when auth is enabled. These are bridge-side
-numbers, not Google's: Gemini's web app exposes no usage or quota API, so
-`*_tokens_est` is characters / 4 and the counts describe what this server sent,
-not what any Google dashboard would show. Failures are recorded as well, which
-is how you tell `rate_limited` (Gemini declining you) apart from `timeout` or
-`not_signed_in`.
+`API_KEY` covers these routes too when auth is enabled. Everything above is
+bridge-side: `*_tokens_est` is characters / 4 and the counts describe what this
+server sent. Failures are recorded as well, which is how you tell `rate_limited`
+(Gemini declining you) apart from `timeout` or `not_signed_in`.
 
 The log lives at `data/usage.jsonl` (`USAGE_LOG` overrides the path) and
 survives restarts.
+
+### Account-wide limits
+
+`GET /usage/account` loads `gemini.google.com/usage` in the same signed-in tab
+and returns the meters Google shows there — the current session (refreshes every
+5 hours) and the weekly cap, each with `percent_used` and `reset` — so it covers
+manual use of the app too, not only calls through this bridge. Readings are
+cached for `USAGE_SCRAPE_TTL_MS` (60s); `?fresh=1` forces a reload.
+
+```bash
+curl -s 'http://127.0.0.1:8787/usage/account'
+```
+
+Nothing here depends on Google's hashed CSS classes: the page's visible text and
+any ARIA progress bars are what get read, and `raw_text` comes back every time
+with `parsed` saying whether percentages were found — if `parsed` is false, the
+raw text is the thing to look at. There is still no official API behind this; it
+is a scrape of the page you would open by hand.
 
 ## How it maps onto the web app
 

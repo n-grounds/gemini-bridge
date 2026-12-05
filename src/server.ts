@@ -8,6 +8,18 @@ import { UsageStore } from './usage.js';
 const bridge = new GeminiBridge();
 const usage = new UsageStore(config.usageLog, config.usageMaxRecords);
 await usage.load();
+
+let accountCache: { at: number; value: Awaited<ReturnType<GeminiBridge['scrapeUsage']>> } | undefined;
+
+/** Cached account-wide reading; the scrape is a full page load, so don't repeat it per request. */
+async function accountUsage(fresh: boolean): Promise<unknown> {
+  if (!fresh && accountCache && Date.now() - accountCache.at < config.usageScrapeTtlMs) {
+    return { ...accountCache.value, cached: true };
+  }
+  const snapshot = await bridge.scrapeUsage();
+  accountCache = { at: Date.now(), value: snapshot };
+  return { ...snapshot, cached: false };
+}
 const MAX_BODY_BYTES = 10 * 1024 * 1024;
 
 function setCors(res: ServerResponse): void {
@@ -246,6 +258,15 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { object: 'list', data: usage.recent(numberParam(url, 'limit', 50)) });
     }
 
+    if (route === 'GET /usage/account') {
+      try {
+        return json(res, 200, await accountUsage(url.searchParams.get('fresh') === '1'));
+      } catch (error) {
+        if (error instanceof BridgeError) return fail(res, error.status, error.message, error.code, 'bridge_error');
+        throw error;
+      }
+    }
+
     if (route === 'POST /v1/chat/completions') {
       return await handleChatCompletions(req, res);
     }
@@ -260,6 +281,7 @@ const server = createServer(async (req, res) => {
           'GET /usage/summary?days=7',
           'GET /usage/daily?days=30',
           'GET /usage/requests?limit=50',
+          'GET /usage/account',
         ],
       });
     }

@@ -1,6 +1,7 @@
 import { chromium, type BrowserContext, type Page } from 'playwright';
 import process from 'node:process';
 import { config } from './config.js';
+import { parseUsagePage, type AccountUsage, type ProgressBar } from './usagePage.js';
 
 export class BridgeError extends Error {
   readonly code: string;
@@ -165,6 +166,23 @@ export class GeminiBridge {
     });
   }
 
+  /**
+   * Reads the account usage page through the same signed-in tab, so the result
+   * covers all use of the account, not only requests that came through here.
+   * Goes through the request queue: one page, one job at a time.
+   */
+  scrapeUsage(): Promise<AccountUsage> {
+    const run = this.#queue.then(
+      () => this.#scrapeUsage(),
+      () => this.#scrapeUsage(),
+    );
+    this.#queue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
   async close(): Promise<void> {
     const context = this.#context;
     this.#context = undefined;
@@ -204,6 +222,45 @@ export class GeminiBridge {
     const [existing] = this.#context.pages();
     this.#page = existing ?? (await this.#context.newPage());
     return this.#page;
+  }
+
+  async #scrapeUsage(): Promise<AccountUsage> {
+    const page = await this.#getPage();
+    try {
+      await page.goto(config.usageUrl, { waitUntil: 'domcontentloaded', timeout: config.navigationTimeoutMs });
+    } catch (error) {
+      throw new BridgeError('usage_page_unreachable', `Could not open the usage page: ${(error as Error).message}`, 502);
+    }
+    await this.#assertSignedIn(page);
+    await this.#waitForUsageText(page, Date.now() + 20_000);
+
+    const collected = await page.evaluate((): { text: string; progressbars: ProgressBar[] } => ({
+      text: document.body?.innerText ?? '',
+      progressbars: Array.from(document.querySelectorAll('[role="progressbar"], mat-progress-bar')).map((element) => ({
+        value_now: element.getAttribute('aria-valuenow'),
+        value_text: element.getAttribute('aria-valuetext'),
+        label: element.getAttribute('aria-label'),
+      })),
+    }));
+
+    return parseUsagePage({ url: config.usageUrl, text: collected.text, progressbars: collected.progressbars });
+  }
+
+  /** The page is an SPA: wait until its text stops changing and looks populated. */
+  async #waitForUsageText(page: Page, deadline: number): Promise<void> {
+    let previous = '';
+    let stableSince = Date.now();
+    while (Date.now() < deadline) {
+      const text = await page.evaluate(() => document.body?.innerText ?? '').catch(() => '');
+      const hasSignal = /%|limit|usage/i.test(text);
+      if (text !== previous) {
+        previous = text;
+        stableSince = Date.now();
+      } else if (hasSignal && text.length > 40 && Date.now() - stableSince > 700) {
+        return;
+      }
+      await page.waitForTimeout(150);
+    }
   }
 
   async #run(prompt: string, onDelta?: (delta: string) => void, onStart?: () => void): Promise<string> {

@@ -28,6 +28,8 @@ export const config = {
   apiKey: process.env.API_KEY?.trim() || undefined,
   modelId: process.env.MODEL_ID?.trim() || 'gemini-web',
   geminiUrl: process.env.GEMINI_URL?.trim() || 'https://gemini.google.com/app',
+  usageUrl: process.env.GEMINI_USAGE_URL?.trim() || 'https://gemini.google.com/usage',
+  usageScrapeTtlMs: num(process.env.USAGE_SCRAPE_TTL_MS, 60_000),
   profileDir: process.env.PROFILE_DIR?.trim()
     ? path.resolve(root, process.env.PROFILE_DIR.trim())
     : path.join(root, '.gemini-profile'),
