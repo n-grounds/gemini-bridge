@@ -13,8 +13,8 @@ import { EDITOR } from './ui.js';
  * this command runs the browser *here* and serves a page that shows it: the frame
  * is a JPEG of the live page, and your clicks and keystrokes are replayed as real
  * Playwright input. Signing in through that page creates the session where the
- * bridge needs it. When the Gemini composer appears the profile is saved and the
- * process exits.
+ * bridge needs it. Once the page has been opened and the Gemini composer shows up
+ * with a real Google session behind it, the profile is saved and the process exits.
  *
  * Stop the bridge server before running this: Chromium locks the profile
  * directory to one process.
@@ -41,6 +41,7 @@ interface RemoteInput {
 }
 
 let finished = false;
+let pageServed = false;
 
 function send(res: ServerResponse, status: number, body: string, type = 'text/plain; charset=utf-8'): void {
   if (res.writableEnded) return;
@@ -111,10 +112,47 @@ try {
 
 const page: Page = context.pages()[0] ?? (await context.newPage());
 
-/** The signed-in signal the bridge itself uses: a usable composer, not a login link. */
+const geminiHost = (() => {
+  try {
+    return new URL(config.geminiUrl).hostname;
+  } catch {
+    return 'gemini.google.com';
+  }
+})();
+
+// Mirrors the bridge's own check in gemini.ts: a visible "Sign in" link means the
+// session is unusable, whatever the composer is doing behind it.
+const SIGN_IN_LINK =
+  'a[href*="accounts.google.com/ServiceLogin"], a[href*="accounts.google.com/signin"], a:has-text("Sign in")';
+const SESSION_COOKIE = /^(__Secure-1PSID|__Secure-3PSID|SID|HSID|SSID|APISID|SAPISID)$/;
+
+/** Google only stores these once this browser has really signed in. */
+async function hasGoogleSession(): Promise<boolean> {
+  const cookies = await context.cookies().catch(() => []);
+  return cookies.some(
+    (cookie) => /(^|\.)google\.com$/.test(cookie.domain) && SESSION_COOKIE.test(cookie.name),
+  );
+}
+
+/**
+ * The signed-in signal the bridge itself uses: a usable composer, not a login link.
+ *
+ * The composer alone is not enough here. A signed-out profile still gets Gemini's
+ * app shell, which paints the prompt box for a moment before it redirects to
+ * Google, so watching only for the composer made this command announce success a
+ * second after it started, before the URL could be opened. Requiring the
+ * configured Gemini host, Google's session cookies and no visible "Sign in" link
+ * makes a signed-out profile fail all three.
+ */
 async function signedInNow(): Promise<boolean> {
   if (page.isClosed()) return false;
-  if (page.url().includes('accounts.google.com')) return false;
+  try {
+    if (new URL(page.url()).hostname !== geminiHost) return false;
+  } catch {
+    return false;
+  }
+  if (!(await hasGoogleSession())) return false;
+  if (await page.locator(SIGN_IN_LINK).first().isVisible().catch(() => false)) return false;
   return page
     .locator(EDITOR)
     .first()
@@ -365,6 +403,10 @@ const server = createServer((req, res) => {
 
     if (req.method === 'GET' && (rest === '' || rest === '/')) {
       if (finished) return send(res, 410, 'This login session has ended.');
+      if (!pageServed) {
+        pageServed = true;
+        console.log(`Login page opened; the browser is on ${page.url()}`);
+      }
       return send(res, 200, PAGE, 'text/html; charset=utf-8');
     }
 
@@ -423,7 +465,7 @@ server.listen(config.loginPort, host, () => {
   console.log(`Remote login profile: ${config.profileDir}`);
   console.log('\nOpen this URL in your own browser:\n');
   console.log(`  ${shown}${prefix}/\n`);
-  console.log('Sign in to Google there. This process exits once the Gemini prompt box appears.');
+  console.log('Sign in to Google there. This exits once you are signed in and the Gemini prompt box appears.');
   if (!config.loginPublicUrl && (host === '0.0.0.0' || host === '::')) {
     console.log(
       '\nNote: the URL uses "localhost" because the browser listens on all interfaces. Replace the host\n' +
@@ -436,21 +478,26 @@ server.listen(config.loginPort, host, () => {
 await page.goto(config.geminiUrl, { waitUntil: 'domcontentloaded', timeout: config.navigationTimeoutMs }).catch(() => undefined);
 
 if (await signedInNow()) {
-  await complete(true, 'This profile is already signed in; nothing to do.');
+  console.log(
+    'This profile already looks signed in. Open the URL to check it, or press Ctrl-C to leave it as it is.',
+  );
 }
 
 while (!finished) {
   await new Promise((resolve) => setTimeout(resolve, 1_000));
   if (finished) break;
-  if (await signedInNow()) {
-    await complete(true, 'Signed in and the Gemini prompt box is available.');
-    break;
-  }
   if (Date.now() > deadline) {
     await complete(
       false,
       `Login did not finish within ${formatDuration(config.loginTimeoutMs)}. Run the command again.`,
     );
+    break;
+  }
+  // Never finish before someone opened the page: a profile that is already signed
+  // in would otherwise exit with a success message and no chance to use the URL.
+  if (!pageServed) continue;
+  if (await signedInNow()) {
+    await complete(true, 'Signed in and the Gemini prompt box is available.');
     break;
   }
 }

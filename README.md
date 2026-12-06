@@ -38,9 +38,15 @@ npm run login:remote
 
 It prints a URL like `http://localhost:8788/s/<token>/`. Open it, and you get a
 live view of the container's Chromium: clicking and typing there is a real
-sign-in in that browser. The command watches for the Gemini prompt box, saves the
-profile and exits 0, so the server can start with the session in place. Keep the
-tab open until it says the profile is saved.
+sign-in in that browser. Once you have opened the page and the Gemini prompt box
+is there with a real Google session behind it, the command saves the profile and
+exits 0, so the server can start with the session in place. Keep the tab open
+until it says the profile is saved.
+
+It deliberately does nothing until the page has been opened, and it does not
+trust the prompt box on its own: a signed-out profile briefly shows Gemini's app
+shell before the redirect to Google, so the check also wants Google's session
+cookies and no visible "Sign in" link.
 
 - Publish `LOGIN_PORT` (8788) from the container, or set `LOGIN_PUBLIC_URL` to the
   address you actually reach (proxy, LAN IP, tunnel) — the printed URL otherwise
