@@ -55,9 +55,46 @@ cookies and no visible "Sign in" link.
   a password; the command is meant to be run for a few minutes at a time.
 - Stop the bridge server first: Chromium locks `.gemini-profile/` to a single
   process. The server picks the session up the next time it launches a browser.
-- If Google answers with "this browser or app may not be secure", run it under
-  `xvfb-run -a env HEADLESS=0 npm run login:remote` so the container uses a real
-  window, and/or install Google Chrome and set `CHROME_CHANNEL=chrome`.
+- If Google answers with "this browser or app may not be secure", it has decided
+  the browser is automation-controlled. `login:remote` already starts Chrome
+  itself, with an explicit loopback debugging port instead of Playwright's
+  automation pipe, and on a real window when you give it one: that combination is
+  what Google accepts most often, so try
+  `xvfb-run -a env HEADLESS=0 npm run login:remote`. Set
+  `CHROME_PATH=/usr/bin/google-chrome` to use Google Chrome instead of Playwright's
+  Chromium, and `LOGIN_LAUNCH=playwright` to go back to the old launch (which is
+  also the automatic fallback when the standalone browser cannot start at all,
+  with the reason logged).
+
+### Moving a signed-in session to another machine
+
+There is no code to paste back for a Gemini sign-in: Google's device-code flow is
+limited to approved apps, and OAuth tokens (what Antigravity's sign-in gives you)
+are for those apps' own APIs — `gemini.google.com` only accepts the cookies a real
+sign-in left in that browser. Those cookies are portable, so carry the session
+over instead of re-creating it:
+
+```bash
+# on a machine where the sign-in works (a laptop, with npm run login)
+npm run session:export
+# -> prints one long code
+
+# in the container
+npm run session:import -- "<code>"
+```
+
+`session:export` reads the google.com cookies out of `PROFILE_DIR` and prints them
+as a single base64 code; `session:import` writes them into this profile and then
+loads Gemini to prove the session works, exiting non-zero if the prompt box does
+not appear. Import refuses anything that is not a `google.com` cookie, and stops
+if the profile is already open — the bridge server holds it, so stop the server
+first. Both commands are also happy to read the code from stdin.
+
+The code is a credential: it signs in as that account until the Google session
+expires, so treat it like a password and export a fresh one when it stops working.
+Copying `.gemini-profile` between machines works too, but cookies there can be tied
+to the local keyring, which is why moving the cookies themselves is the safer
+route.
 
 ## Run
 

@@ -2,7 +2,7 @@ import { chromium, type BrowserContext, type Page } from 'playwright';
 import process from 'node:process';
 import { config } from './config.js';
 import { parseUsagePage, type AccountUsage, type ProgressBar } from './usagePage.js';
-import { EDITOR } from './ui.js';
+import { EDITOR, SIGN_IN_LINK } from './ui.js';
 
 export class BridgeError extends Error {
   readonly code: string;
@@ -18,7 +18,9 @@ export class BridgeError extends Error {
 
 const SIGN_IN_HELP =
   'The saved Gemini profile is not signed in. Run "npm run login" on a machine with a display, ' +
-  'or "npm run login:remote" here and open the printed URL, then sign in with Google.';
+  'or "npm run login:remote" here and open the printed URL, then sign in with Google. ' +
+  'If Google refuses this browser, sign in elsewhere and move the session with "npm run session:export" ' +
+  'and "npm run session:import".';
 
 // Gemini's web UI class names are not a public API. These lists are the primary
 // match plus fallbacks; if the UI changes, adjust them here only.
@@ -383,9 +385,7 @@ export class GeminiBridge {
     if (page.url().includes('accounts.google.com')) {
       throw new BridgeError('not_signed_in', SIGN_IN_HELP, 401);
     }
-    const signIn = page
-      .locator('a[href*="accounts.google.com/ServiceLogin"], a[href*="accounts.google.com/signin"], a:has-text("Sign in")')
-      .first();
+    const signIn = page.locator(SIGN_IN_LINK).first();
     if (await signIn.isVisible().catch(() => false)) {
       throw new BridgeError('not_signed_in', SIGN_IN_HELP, 401);
     }

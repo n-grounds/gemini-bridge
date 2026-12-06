@@ -1,7 +1,7 @@
 import { chromium } from 'playwright';
 import process from 'node:process';
 import { config } from './config.js';
-import { EDITOR } from './ui.js';
+import { isSignedIn } from './signedIn.js';
 
 /**
  * Opens a visible browser with the bot's profile so the Google account can be
@@ -25,7 +25,13 @@ console.log('Sign in to your Google account in the opened window.');
 console.log('Waiting for the Gemini prompt box...');
 
 try {
-  await page.waitForSelector(EDITOR, { state: 'visible', timeout: 0 });
+  // The composer shows up on a signed-out page too, for a moment before Google's
+  // sign-in page takes over, so polling the real check is what keeps this window
+  // open until the sign-in actually happened.
+  while (!(await isSignedIn(page))) {
+    if (page.isClosed()) throw new Error('The browser window was closed before the sign-in finished.');
+    await page.waitForTimeout(1_000);
+  }
   console.log('Signed in and the prompt box is available. Saving the profile.');
   await page.waitForTimeout(2_000);
 } catch (error) {

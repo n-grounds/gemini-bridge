@@ -1,9 +1,11 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { spawn } from 'node:child_process';
+import { createServer as createNetServer } from 'node:net';
 import { randomBytes } from 'node:crypto';
 import process from 'node:process';
-import { chromium, type BrowserContext, type Page } from 'playwright';
+import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
 import { config } from './config.js';
-import { EDITOR } from './ui.js';
+import { isSignedIn } from './signedIn.js';
 
 /**
  * Signs the profile in from another machine, for headless servers and containers.
@@ -95,9 +97,13 @@ function explainLaunchError(error: unknown): string {
   return message.split('\n').map((line) => line.trim()).filter(Boolean)[0] ?? 'unknown error';
 }
 
-let context: BrowserContext;
-try {
-  context = await chromium.launchPersistentContext(config.profileDir, {
+interface Session {
+  context: BrowserContext;
+  close: () => Promise<void>;
+}
+
+async function launchWithPlaywright(): Promise<Session> {
+  const context = await chromium.launchPersistentContext(config.profileDir, {
     headless: config.headless,
     channel: config.chromeChannel,
     viewport: { width: 1280, height: 900 },
@@ -105,60 +111,159 @@ try {
     ignoreDefaultArgs: ['--enable-automation'],
     args: launchArgs(),
   });
-} catch (error) {
-  console.error(`Could not launch Chromium: ${explainLaunchError(error)}`);
-  process.exit(1);
+  return {
+    context,
+    close: async () => {
+      await context.close().catch(() => undefined);
+    },
+  };
 }
 
-const page: Page = context.pages()[0] ?? (await context.newPage());
+/** A free loopback port, so two login runs can never attach to each other's browser. */
+async function freePort(): Promise<number> {
+  const probe = createNetServer();
+  await new Promise<void>((resolve, reject) => {
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => resolve());
+  });
+  const address = probe.address();
+  const port = typeof address === 'object' && address ? address.port : 0;
+  await new Promise<void>((resolve) => probe.close(() => resolve()));
+  return port;
+}
 
-const geminiHost = (() => {
-  try {
-    return new URL(config.geminiUrl).hostname;
-  } catch {
-    return 'gemini.google.com';
-  }
-})();
+function standaloneArgs(port: number): string[] {
+  const args = [
+    `--user-data-dir=${config.profileDir}`,
+    '--remote-debugging-address=127.0.0.1',
+    `--remote-debugging-port=${port}`,
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-blink-features=AutomationControlled',
+    // Playwright passes these on every launch; they matter in containers (/dev/shm).
+    '--disable-dev-shm-usage',
+    '--disable-gpu',
+    '--password-store=basic',
+    '--use-mock-keychain',
+    '--window-size=1280,900',
+  ];
+  if (process.getuid?.() === 0) args.push('--no-sandbox');
+  if (config.headless) args.push('--headless=new');
+  return args;
+}
 
-// Mirrors the bridge's own check in gemini.ts: a visible "Sign in" link means the
-// session is unusable, whatever the composer is doing behind it.
-const SIGN_IN_LINK =
-  'a[href*="accounts.google.com/ServiceLogin"], a[href*="accounts.google.com/signin"], a:has-text("Sign in")';
-const SESSION_COOKIE = /^(__Secure-1PSID|__Secure-3PSID|SID|HSID|SSID|APISID|SAPISID)$/;
-
-/** Google only stores these once this browser has really signed in. */
-async function hasGoogleSession(): Promise<boolean> {
-  const cookies = await context.cookies().catch(() => []);
-  return cookies.some(
-    (cookie) => /(^|\.)google\.com$/.test(cookie.domain) && SESSION_COOKIE.test(cookie.name),
+/** The interesting line from a crashed browser, not the tail of its stack trace. */
+function explainChildFailure(text: string): string {
+  const lines = text.split('\n').map((line) => line.trim()).filter(Boolean);
+  const fatal = lines.find((line) =>
+    /FATAL|error while loading shared libraries|Missing X server|Cannot run|No usable sandbox|DevTools/i.test(line),
   );
+  return (fatal ?? lines[lines.length - 1] ?? 'no output').slice(0, 300);
+}
+
+async function attachToChrome(port: number): Promise<Browser> {
+  const endpoint = `http://127.0.0.1:${port}`;
+  const deadline = Date.now() + 25_000;
+  let lastError: unknown;
+  while (Date.now() < deadline) {
+    try {
+      const response = await fetch(`${endpoint}/json/version`, { signal: AbortSignal.timeout(1_000) });
+      if (response.ok) return await chromium.connectOverCDP(endpoint);
+    } catch (error) {
+      lastError = error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw new Error(`Chrome did not open its debugging port: ${(lastError as Error)?.message ?? 'timeout'}`);
 }
 
 /**
- * The signed-in signal the bridge itself uses: a usable composer, not a login link.
+ * Chrome started by this process rather than by Playwright.
  *
- * The composer alone is not enough here. A signed-out profile still gets Gemini's
- * app shell, which paints the prompt box for a moment before it redirects to
- * Google, so watching only for the composer made this command announce success a
- * second after it started, before the URL could be opened. Requiring the
- * configured Gemini host, Google's session cookies and no visible "Sign in" link
- * makes a signed-out profile fail all three.
+ * Playwright always launches with --remote-debugging-pipe, and Google's sign-in
+ * refuses a browser it reads as automation-controlled no matter what the page
+ * claims. A plain launch with an explicit loopback debugging port keeps
+ * navigator.webdriver false, and we attach afterwards to drive it for the relay.
  */
-async function signedInNow(): Promise<boolean> {
-  if (page.isClosed()) return false;
+async function launchStandalone(): Promise<Session> {
+  const executable = config.chromePath || chromium.executablePath();
+  const port = await freePort();
+  const child = spawn(executable, standaloneArgs(port), { stdio: ['ignore', 'ignore', 'pipe'] });
+
+  let stderr = '';
+  child.stderr?.on('data', (chunk: Buffer) => {
+    stderr = `${stderr}${chunk}`.slice(-8_000);
+  });
+
+  const exited = new Promise<never>((_, reject) => {
+    child.once('error', reject);
+    child.once('exit', (code, signal) =>
+      reject(new Error(`Chrome exited before it was ready (${signal ?? `code ${code}`}): ${explainChildFailure(stderr)}`)),
+    );
+  });
+  // Once attached this rejection is expected; do not count it as unhandled.
+  exited.catch(() => undefined);
+
+  let browser: Browser;
   try {
-    if (new URL(page.url()).hostname !== geminiHost) return false;
-  } catch {
-    return false;
+    browser = await Promise.race([attachToChrome(port), exited]);
+  } catch (error) {
+    child.kill('SIGKILL');
+    throw error;
   }
-  if (!(await hasGoogleSession())) return false;
-  if (await page.locator(SIGN_IN_LINK).first().isVisible().catch(() => false)) return false;
-  return page
-    .locator(EDITOR)
-    .first()
-    .isVisible()
-    .catch(() => false);
+
+  const context = browser.contexts()[0] ?? (await browser.newContext());
+  return {
+    context,
+    close: async () => {
+      await browser.close().catch(() => undefined);
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      child.kill('SIGTERM');
+      // Let Chrome flush the profile (cookies included) before the process ends.
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          child.kill('SIGKILL');
+          resolve();
+        }, 5_000);
+        child.once('exit', () => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    },
+  };
 }
+
+let session: Session;
+let browserDescription = 'launched by Playwright';
+if (config.loginLaunch === 'playwright') {
+  try {
+    session = await launchWithPlaywright();
+  } catch (error) {
+    console.error(`Could not launch Chromium: ${explainLaunchError(error)}`);
+    process.exit(1);
+  }
+} else {
+  try {
+    session = await launchStandalone();
+    browserDescription = 'standalone Chrome, attached over CDP';
+  } catch (standaloneError) {
+    // Falling back keeps the command usable where a plain Chrome launch cannot
+    // start (no fonts, no display, a Chrome path that does not exist).
+    console.warn(`Standalone Chrome did not start: ${explainLaunchError(standaloneError)}`);
+    console.warn('Falling back to a Playwright launch; set LOGIN_LAUNCH=playwright to skip this attempt.');
+    try {
+      session = await launchWithPlaywright();
+    } catch (error) {
+      console.error(`Could not launch Chromium: ${explainLaunchError(error)}`);
+      process.exit(1);
+    }
+  }
+}
+
+const context = session.context;
+const [firstPage] = context.pages();
+const page: Page = firstPage && !firstPage.url().startsWith('chrome://') ? firstPage : await context.newPage();
 
 // Screenshots are shared between viewers and throttled: several tabs polling at
 // once should cost one capture, not one capture per request.
@@ -389,7 +494,7 @@ async function complete(success: boolean, message: string): Promise<void> {
     console.log(`Google session saved in ${config.profileDir}.`);
     console.log('Start the bridge as usual; it reuses this profile.');
   }
-  await context.close().catch(() => undefined);
+  await session.close().catch(() => undefined);
   server.close();
   process.exit(success ? 0 : 1);
 }
@@ -424,7 +529,7 @@ const server = createServer((req, res) => {
 
     if (req.method === 'GET' && rest === '/status') {
       return sendJson(res, 200, {
-        signedIn: await signedInNow(),
+        signedIn: await isSignedIn(page),
         url: page.isClosed() ? '' : page.url(),
         expired: Date.now() > deadline,
       });
@@ -463,6 +568,7 @@ server.on('error', (error: NodeJS.ErrnoException) => {
 server.listen(config.loginPort, host, () => {
   const shown = config.loginPublicUrl || `http://${host === '0.0.0.0' || host === '::' ? 'localhost' : host}:${config.loginPort}`;
   console.log(`Remote login profile: ${config.profileDir}`);
+  console.log(`Browser: ${browserDescription}`);
   console.log('\nOpen this URL in your own browser:\n');
   console.log(`  ${shown}${prefix}/\n`);
   console.log('Sign in to Google there. This exits once you are signed in and the Gemini prompt box appears.');
@@ -472,12 +578,19 @@ server.listen(config.loginPort, host, () => {
         'with the address your machine reaches (Docker port mapping, LAN IP, tunnel), or set LOGIN_PUBLIC_URL.',
     );
   }
+  if (config.headless) {
+    console.log(
+      'Google often refuses a sign-in from a headless browser. If it does, run this under\n' +
+        '"xvfb-run -a env HEADLESS=0 npm run login:remote", or move a session with\n' +
+        '"npm run session:export" / "npm run session:import".',
+    );
+  }
   console.log(`Times out after ${formatDuration(config.loginTimeoutMs)}.\n`);
 });
 
 await page.goto(config.geminiUrl, { waitUntil: 'domcontentloaded', timeout: config.navigationTimeoutMs }).catch(() => undefined);
 
-if (await signedInNow()) {
+if (await isSignedIn(page)) {
   console.log(
     'This profile already looks signed in. Open the URL to check it, or press Ctrl-C to leave it as it is.',
   );
@@ -496,7 +609,7 @@ while (!finished) {
   // Never finish before someone opened the page: a profile that is already signed
   // in would otherwise exit with a success message and no chance to use the URL.
   if (!pageServed) continue;
-  if (await signedInNow()) {
+  if (await isSignedIn(page)) {
     await complete(true, 'Signed in and the Gemini prompt box is available.');
     break;
   }

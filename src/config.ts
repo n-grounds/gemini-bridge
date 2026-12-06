@@ -39,6 +39,8 @@ export const config = {
   loginPublicUrl: process.env.LOGIN_PUBLIC_URL?.trim().replace(/\/+$/, '') || undefined,
   loginToken: process.env.LOGIN_TOKEN?.trim() || undefined,
   loginTimeoutMs: num(process.env.LOGIN_TIMEOUT_MS, 600_000),
+  loginLaunch: process.env.LOGIN_LAUNCH?.trim().toLowerCase() === 'playwright' ? 'playwright' : 'cdp',
+  chromePath: process.env.CHROME_PATH?.trim() || undefined,
   haUrl: process.env.HA_URL?.trim().replace(/\/+$/, '') || undefined,
   haToken: process.env.HA_TOKEN?.trim() || undefined,
   haIntervalMs: num(process.env.HA_INTERVAL_MS, 300_000),
