@@ -22,11 +22,36 @@ Sign in once, in a visible window:
 npm run login
 ```
 
-That writes the Google session to `.gemini-profile/`. On a headless server, run
-it where you have a display (or `xvfb-run -a npm run login` with a VNC/RDP view)
-and copy the `.gemini-profile` directory over. On Linux servers that Google's
-"browser not secure" check blocks, install Google Chrome and set
+That writes the Google session to `.gemini-profile/`. On Linux servers that
+Google's "browser not secure" check blocks, install Google Chrome and set
 `CHROME_CHANNEL=chrome` in `.env`.
+
+### Signing in on a headless server or in Docker
+
+A Google session only exists inside the browser that completed the sign-in, so
+there is no token or callback to carry over from your laptop. Instead the browser
+runs in the container and you drive it from your own browser:
+
+```bash
+npm run login:remote
+```
+
+It prints a URL like `http://localhost:8788/s/<token>/`. Open it, and you get a
+live view of the container's Chromium: clicking and typing there is a real
+sign-in in that browser. The command watches for the Gemini prompt box, saves the
+profile and exits 0, so the server can start with the session in place. Keep the
+tab open until it says the profile is saved.
+
+- Publish `LOGIN_PORT` (8788) from the container, or set `LOGIN_PUBLIC_URL` to the
+  address you actually reach (proxy, LAN IP, tunnel) — the printed URL otherwise
+  says `localhost`.
+- The token in the path is the only thing protecting that page. Treat the URL as
+  a password; the command is meant to be run for a few minutes at a time.
+- Stop the bridge server first: Chromium locks `.gemini-profile/` to a single
+  process. The server picks the session up the next time it launches a browser.
+- If Google answers with "this browser or app may not be secure", run it under
+  `xvfb-run -a env HEADLESS=0 npm run login:remote` so the container uses a real
+  window, and/or install Google Chrome and set `CHROME_CHANNEL=chrome`.
 
 ## Run
 
@@ -36,8 +61,8 @@ npm start            # http://127.0.0.1:8787
 npm run dev          # same, with reload
 ```
 
-Stop the server before running `npm run login` again: Chromium locks the profile
-to a single process.
+Stop the server before running `npm run login` or `npm run login:remote` again:
+Chromium locks the profile to a single process.
 
 ## Use it
 

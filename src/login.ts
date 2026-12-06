@@ -1,9 +1,7 @@
 import { chromium } from 'playwright';
 import process from 'node:process';
 import { config } from './config.js';
-
-const EDITOR =
-  'rich-textarea div[contenteditable="true"], div.ql-editor[contenteditable="true"], div[contenteditable="true"][role="textbox"]';
+import { EDITOR } from './ui.js';
 
 /**
  * Opens a visible browser with the bot's profile so the Google account can be

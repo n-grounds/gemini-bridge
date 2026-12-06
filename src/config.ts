@@ -34,6 +34,11 @@ export const config = {
     ? path.resolve(root, process.env.PROFILE_DIR.trim())
     : path.join(root, '.gemini-profile'),
   headless: flag(process.env.HEADLESS, true),
+  loginHost: process.env.LOGIN_HOST?.trim() || '',
+  loginPort: num(process.env.LOGIN_PORT, 8788),
+  loginPublicUrl: process.env.LOGIN_PUBLIC_URL?.trim().replace(/\/+$/, '') || undefined,
+  loginToken: process.env.LOGIN_TOKEN?.trim() || undefined,
+  loginTimeoutMs: num(process.env.LOGIN_TIMEOUT_MS, 600_000),
   chromeChannel: process.env.CHROME_CHANNEL?.trim() || undefined,
   locale: process.env.LOCALE?.trim() || 'en-US',
   usageLog: process.env.USAGE_LOG?.trim()
