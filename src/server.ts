@@ -2,17 +2,19 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { randomUUID } from 'node:crypto';
 import { config } from './config.js';
 import { BridgeError, GeminiBridge } from './gemini.js';
+import { startHomeAssistantPusher } from './homeAssistant.js';
 import { buildPrompt, estimateTokens, type ChatMessage } from './prompt.js';
 import { UsageStore } from './usage.js';
+import type { AccountUsage } from './usagePage.js';
 
 const bridge = new GeminiBridge();
 const usage = new UsageStore(config.usageLog, config.usageMaxRecords);
 await usage.load();
 
-let accountCache: { at: number; value: Awaited<ReturnType<GeminiBridge['scrapeUsage']>> } | undefined;
+let accountCache: { at: number; value: AccountUsage } | undefined;
 
 /** Cached account-wide reading; the scrape is a full page load, so don't repeat it per request. */
-async function accountUsage(fresh: boolean): Promise<unknown> {
+async function accountUsage(fresh: boolean): Promise<AccountUsage & { cached: boolean }> {
   if (!fresh && accountCache && Date.now() - accountCache.at < config.usageScrapeTtlMs) {
     return { ...accountCache.value, cached: true };
   }
@@ -297,15 +299,34 @@ const server = createServer(async (req, res) => {
   }
 });
 
+const homeAssistant =
+  config.haUrl && config.haToken
+    ? startHomeAssistantPusher({
+        url: config.haUrl,
+        token: config.haToken,
+        prefix: config.haEntityPrefix,
+        intervalMs: config.haIntervalMs,
+        usage: () => accountUsage(false),
+      })
+    : undefined;
+
+if (config.haUrl && !config.haToken) {
+  console.warn('[home-assistant] HA_URL is set but HA_TOKEN is empty; usage is not being pushed.');
+}
+
 server.listen(config.port, config.host, () => {
   console.log(`gemini-openai-bridge listening on http://${config.host}:${config.port}`);
   console.log(`  model:   ${config.modelId}`);
   console.log(`  profile: ${config.profileDir}`);
   console.log(`  auth:    ${config.apiKey ? 'bearer token required' : 'disabled'}`);
+  if (homeAssistant) {
+    console.log(`  home assistant: ${config.haUrl} every ${Math.round(config.haIntervalMs / 1_000)}s`);
+  }
 });
 
 async function shutdown(signal: string): Promise<void> {
   console.log(`\n${signal} received, shutting down.`);
+  homeAssistant?.stop();
   server.close();
   await bridge.close();
   process.exit(0);

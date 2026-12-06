@@ -132,6 +132,65 @@ with `parsed` saying whether percentages were found — if `parsed` is false, th
 raw text is the thing to look at. There is still no official API behind this; it
 is a scrape of the page you would open by hand.
 
+### Home Assistant
+
+The bridge can push those meters into Home Assistant, where they work as gauges
+and as triggers for automations:
+
+```bash
+HA_URL=http://homeassistant.local:8123
+HA_TOKEN=...   # HA profile -> Security -> Long-lived access tokens -> Create token
+```
+
+Every `HA_INTERVAL_MS` (5 minutes by default) it takes a reading through the same
+cache as `/usage/account` and writes one state per meter that has a percentage:
+
+| entity | state | attributes |
+| --- | --- | --- |
+| `sensor.gemini_bridge_current_session` | percent used | `friendly_name`, `unit_of_measurement`, `reset`, `plan`, `scraped_at`, `source` |
+| `sensor.gemini_bridge_weekly_limit` | percent used | same |
+
+Entity ids come from the labels Google puts on the page, lowercased and
+underscored, with `HA_ENTITY_PREFIX` in front (`gemini_bridge` by default), so
+they stay the same as long as Google keeps the wording. The first push happens
+about ten seconds after the bridge starts, then once per interval; a restart of
+Home Assistant is harmless because the next push recreates the states.
+
+A gauge card:
+
+```yaml
+type: gauge
+entity: sensor.gemini_bridge_current_session
+name: Gemini session
+min: 0
+max: 100
+severity:
+  green: 0
+  yellow: 60
+  red: 85
+```
+
+And an automation that fires when the session meter climbs:
+
+```yaml
+automation:
+  - alias: Gemini session usage high
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.gemini_bridge_current_session
+        above: 85
+    actions:
+      - action: notify.notify
+        data:
+          message: Gemini session usage is above 85%.
+```
+
+These are states written through the REST API, not registry entities: there is
+no device or entity registry entry, so they do not come back by themselves after
+a restart of Home Assistant until the next push, and long-term statistics are
+not generated for them. History is recorded like any other state while Home
+Assistant runs, which is what the built-in graphs use.
+
 ## How it maps onto the web app
 
 - Each request opens a fresh Gemini chat, flattens the whole `messages` array

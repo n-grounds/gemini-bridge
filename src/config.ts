@@ -39,6 +39,10 @@ export const config = {
   loginPublicUrl: process.env.LOGIN_PUBLIC_URL?.trim().replace(/\/+$/, '') || undefined,
   loginToken: process.env.LOGIN_TOKEN?.trim() || undefined,
   loginTimeoutMs: num(process.env.LOGIN_TIMEOUT_MS, 600_000),
+  haUrl: process.env.HA_URL?.trim().replace(/\/+$/, '') || undefined,
+  haToken: process.env.HA_TOKEN?.trim() || undefined,
+  haIntervalMs: num(process.env.HA_INTERVAL_MS, 300_000),
+  haEntityPrefix: process.env.HA_ENTITY_PREFIX?.trim() || 'gemini_bridge',
   chromeChannel: process.env.CHROME_CHANNEL?.trim() || undefined,
   locale: process.env.LOCALE?.trim() || 'en-US',
   usageLog: process.env.USAGE_LOG?.trim()
