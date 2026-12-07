@@ -50,12 +50,19 @@ async function readLastResponse(page: Page): Promise<Snapshot> {
           break;
         }
       }
-      return { found: true, count: nodes.length, text: toMarkdown(target) };
+      // Everything below is a method on an object literal, not a function
+      // assigned to a const, and that is load-bearing: tsx compiles this file
+      // with esbuild's keepNames, which rewrites assigned functions into
+      // __name(fn, "fn"). That call ships inside the evaluated source, where
+      // __name does not exist, so the whole request failed with a
+      // ReferenceError before this could return. keepNames leaves object
+      // methods alone.
+      const markdown = {
+        children(element: Element): string {
+          return Array.from(element.childNodes).map(markdown.walk).join('');
+        },
 
-      function toMarkdown(root: Element): string {
-        const children = (element: Element) => Array.from(element.childNodes).map(walk).join('');
-
-        const walk = (node: Node): string => {
+        walk(node: Node): string {
           if (node.nodeType === Node.TEXT_NODE) return node.nodeValue ?? '';
           if (node.nodeType !== Node.ELEMENT_NODE) return '';
           const element = node as Element;
@@ -78,24 +85,29 @@ async function readLastResponse(page: Page): Promise<Snapshot> {
             return `\n\`\`\`${language}\n${body.replace(/\n+$/, '')}\n\`\`\`\n`;
           }
           if (tag === 'code') return `\`${element.textContent ?? ''}\``;
-          if (tag === 'strong' || tag === 'b') return `**${children(element)}**`;
-          if (tag === 'em' || tag === 'i') return `*${children(element)}*`;
-          if (/^h[1-6]$/.test(tag)) return `\n${'#'.repeat(Number(tag[1]))} ${children(element).trim()}\n`;
-          if (tag === 'li') return `\n- ${children(element).trim()}`;
+          if (tag === 'strong' || tag === 'b') return `**${markdown.children(element)}**`;
+          if (tag === 'em' || tag === 'i') return `*${markdown.children(element)}*`;
+          if (/^h[1-6]$/.test(tag)) return `\n${'#'.repeat(Number(tag[1]))} ${markdown.children(element).trim()}\n`;
+          if (tag === 'li') return `\n- ${markdown.children(element).trim()}`;
           if (tag === 'tr') {
             const cells = Array.from(element.querySelectorAll(':scope > td, :scope > th'));
             return `\n| ${cells.map((cell) => cell.textContent?.trim() ?? '').join(' | ')} |`;
           }
-          if (tag === 'table') return `\n${children(element)}\n`;
-          if (['p', 'div', 'section', 'ul', 'ol', 'blockquote'].includes(tag)) return `${children(element)}\n`;
-          return children(element);
-        };
+          if (tag === 'table') return `\n${markdown.children(element)}\n`;
+          if (['p', 'div', 'section', 'ul', 'ol', 'blockquote'].includes(tag)) return `${markdown.children(element)}\n`;
+          return markdown.children(element);
+        },
 
-        return walk(root)
-          .replace(/[ \t]+\n/g, '\n')
-          .replace(/\n{3,}/g, '\n\n')
-          .trim();
-      }
+        of(root: Element): string {
+          return markdown
+            .walk(root)
+            .replace(/[ \t]+\n/g, '\n')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
+        },
+      };
+
+      return { found: true, count: nodes.length, text: markdown.of(target) };
     },
     { responseSelectors: RESPONSE, textSelectors: RESPONSE_TEXT },
   );
