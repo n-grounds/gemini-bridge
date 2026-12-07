@@ -1,9 +1,9 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { config } from './config.js';
-import { BridgeError, GeminiBridge } from './gemini.js';
+import { BridgeError, GeminiBridge, type ChatRequest } from './gemini.js';
 import { startHomeAssistantPusher } from './homeAssistant.js';
-import { buildPrompt, estimateTokens, type ChatMessage } from './prompt.js';
+import { buildPrompt, buildTurnPrompt, estimateTokens, taskKind, type ChatMessage } from './prompt.js';
 import { UsageStore } from './usage.js';
 import type { AccountUsage } from './usagePage.js';
 
@@ -79,6 +79,14 @@ interface CompletionRequest {
   model?: string;
   messages?: ChatMessage[];
   stream?: boolean;
+  metadata?: unknown;
+}
+
+function requestHeader(req: IncomingMessage, name: string): string | undefined {
+  const value = req.headers[name];
+  const raw = Array.isArray(value) ? value[0] : value;
+  const trimmed = typeof raw === 'string' ? raw.trim() : '';
+  return trimmed || undefined;
 }
 
 async function handleChatCompletions(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -96,6 +104,19 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
 
   const prompt = buildPrompt(body.messages);
   if (!prompt.trim()) return fail(res, 400, 'No text content found in "messages".', 'empty_prompt');
+
+  // Open WebUI sends X-OpenWebUI-Chat-Id only with ENABLE_FORWARD_USER_INFO_HEADERS
+  // on; without it (or without this client) every request gets a fresh Gemini chat,
+  // which the bridge logs. Its own title/tag/follow-up calls always stay out of the
+  // conversation chat.
+  const task = taskKind(body.metadata, prompt);
+  const conversationId = requestHeader(req, 'x-openwebui-chat-id') ?? requestHeader(req, 'x-conversation-id');
+  const chat: ChatRequest = {
+    prompt,
+    turn: buildTurnPrompt(body.messages),
+    conversationId: task ? undefined : conversationId,
+    task,
+  };
 
   const id = `chatcmpl-${randomUUID().replace(/-/g, '').slice(0, 24)}`;
   const created = Math.floor(Date.now() / 1000);
@@ -160,7 +181,7 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
         choices: [{ index: 0, delta: { role: 'assistant', content: '' }, finish_reason: null }],
       });
 
-      const answer = await bridge.send(prompt, delta, markStart);
+      const answer = await bridge.send(chat, delta, markStart);
       track(answer, undefined);
       const tokens = estimateTokens(answer);
 
@@ -193,7 +214,7 @@ async function handleChatCompletions(req: IncomingMessage, res: ServerResponse):
   }
 
   try {
-    const answer = await bridge.send(prompt, undefined, markStart);
+    const answer = await bridge.send(chat, undefined, markStart);
     track(answer, undefined);
     const completionTokens = estimateTokens(answer);
     const promptTokens = estimateTokens(prompt);

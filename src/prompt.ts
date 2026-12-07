@@ -24,8 +24,8 @@ export function contentToText(content: unknown): string {
 
 /**
  * Turns a chat-completions message list into a single prompt for the Gemini web
- * input box. Gemini's own history is not used: every request gets a fresh chat
- * and the whole conversation is flattened into the prompt.
+ * input box. This is what a fresh Gemini chat gets: the whole conversation is
+ * flattened into the prompt because that chat has no history of its own.
  */
 export function buildPrompt(messages: ChatMessage[]): string {
   const system: string[] = [];
@@ -48,6 +48,49 @@ export function buildPrompt(messages: ChatMessage[]): string {
   if (instructions) blocks.push(instructions);
   for (const turn of turns) blocks.push(`${turn.role === 'user' ? 'User' : 'Assistant'}: ${turn.text}`);
   return blocks.join('\n\n');
+}
+
+/**
+ * System instructions plus only the newest user turn. This is what an existing
+ * Gemini chat gets: it already holds the earlier turns, so flattening the whole
+ * conversation again would duplicate them in the thread.
+ */
+export function buildTurnPrompt(messages: ChatMessage[]): string {
+  const system: string[] = [];
+  let latest: string | undefined;
+
+  for (const message of messages) {
+    const text = contentToText(message.content).trim();
+    if (!text) continue;
+    if (message.role === 'system' || message.role === 'developer') system.push(text);
+    else if (message.role === 'assistant') continue;
+    else latest = text;
+  }
+
+  if (!latest) return buildPrompt(messages);
+  const instructions = system.join('\n\n');
+  return instructions ? `${instructions}\n\n${latest}` : latest;
+}
+
+/**
+ * Open WebUI sends its own background calls (chat title, tags, follow-up
+ * questions) through the same completions endpoint. They announce themselves as
+ * `metadata.task` when the connector forwards metadata, and otherwise follow a
+ * "### Task: ... ### Guidelines:" prompt template. Neither may join a
+ * conversation's Gemini chat.
+ */
+export function taskKind(metadata: unknown, prompt: string): string | undefined {
+  if (metadata && typeof metadata === 'object') {
+    const task = (metadata as Record<string, unknown>).task;
+    if (typeof task === 'string' && task.trim()) return task.trim();
+    if (task && typeof task === 'object') {
+      const kinds = Object.keys(task);
+      if (kinds.length > 0) return kinds.join('/');
+    }
+  }
+  const head = prompt.slice(0, 800);
+  if (/###\s*Task:/i.test(head) && /###\s*Guidelines:/i.test(head)) return 'prompt-template task';
+  return undefined;
 }
 
 /** Rough token estimate, only used to fill the usage block. */

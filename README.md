@@ -130,6 +130,52 @@ print(client.chat.completions.create(
 Endpoints: `POST /v1/chat/completions`, `GET /v1/models`, `GET /health`, plus the
 usage API below.
 
+### One Gemini chat per conversation (Open WebUI)
+
+Out of the box every request is its own Gemini chat. If you put
+[Open WebUI](https://openwebui.com) in front of the bridge it can tell it which
+conversation a request belongs to, and the bridge then keeps **one Gemini chat
+per conversation** so Gemini's own context carries over between turns instead of
+the whole history being re-sent every time:
+
+```bash
+# in Open WebUI's environment, then restart Open WebUI
+ENABLE_FORWARD_USER_INFO_HEADERS=true
+```
+
+That makes Open WebUI send `X-OpenWebUI-Chat-Id` with each completion request
+(`X-Conversation-Id` works too, for your own clients). The bridge opens a Gemini
+chat for that id on the first turn, appends only the new turn after that, and
+says so in the log:
+
+```
+[chat] conversation 4f0c8a1e…: started Gemini chat https://gemini.google.com/app/8a1c…
+[chat] conversation 4f0c8a1e…: appended to Gemini chat https://gemini.google.com/app/8a1c…
+```
+
+It always degrades to a fresh chat per request, and logs which case it took:
+
+```
+[chat] request without a conversation id: using a fresh Gemini chat
+[chat] Open WebUI "title_generation" call: using a fresh Gemini chat
+[chat] conversation 4f0c8a1e…: could not reuse its Gemini chat (Could not find the Gemini prompt box…); falling back to a fresh one
+```
+
+- The fallback keeps the API contract: whenever a fresh Gemini chat is started,
+  the whole `messages` array is flattened into the prompt, so losing or
+  abandoning a chat still gives a correct answer for that request.
+- Open WebUI's background calls (chat title, tags, follow-up questions) are
+  detected — `metadata.task`, or the `### Task:` / `### Guidelines:` prompt
+  template — and kept out of the conversation chat, so they never show up in the
+  thread you are reading. Turning them off in Open WebUI is still cleaner: every
+  one of them is a request the bridge has to send to Gemini.
+- Chats live in memory, at most `MAX_CONVERSATIONS` (6 by default); the least
+  recently used one is closed, with a log line. A restart starts conversations
+  fresh, and so does a chat the bridge decides it cannot reuse.
+- Editing, deleting or regenerating an earlier message in Open WebUI does not
+  change the Gemini chat behind it. Start a new Open WebUI conversation when you
+  need Gemini to forget.
+
 ## Monitoring usage
 
 Every request the bridge handles is recorded — timestamp, model, latency, queue
@@ -230,9 +276,11 @@ Assistant runs, which is what the built-in graphs use.
 
 ## How it maps onto the web app
 
-- Each request opens a fresh Gemini chat, flattens the whole `messages` array
-  into one prompt (`system` first, then `User:` / `Assistant:` turns), types it
-  into the composer and submits it.
+- A request that belongs to a known conversation appends its newest turn to that
+  conversation's Gemini chat (see above). Every other request opens a fresh
+  Gemini chat and flattens the whole `messages` array into one prompt (`system`
+  first, then `User:` / `Assistant:` turns). Either way the prompt is typed into
+  the composer and submitted.
 - The answer is scraped from the last response element, converted to Markdown,
   and streamed as deltas while Gemini is still generating (the text is diffed
   roughly every 150 ms). Completion is detected by the response text settling
@@ -246,7 +294,7 @@ Assistant runs, which is what the built-in graphs use.
 
 See `.env.example`. The important ones: `API_KEY` (optional bearer token),
 `HEADLESS`, `CHROME_CHANNEL`, `PROFILE_DIR`, `REQUEST_TIMEOUT_MS`,
-`RESPONSE_SETTLE_MS`.
+`RESPONSE_SETTLE_MS`, `MAX_CONVERSATIONS`.
 
 ## Limitations
 
